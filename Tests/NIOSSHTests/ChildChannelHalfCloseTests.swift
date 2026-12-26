@@ -252,4 +252,26 @@ final class ChildChannelHalfCloseTests: XCTestCase {
         XCTAssertEqual(client.errors.errors.count, 0)
         XCTAssertEqual(server.errors.errors.count, 0)
     }
+
+    /// EOF "does not consume window space and can be sent even if no window space is available".
+    func testEOFIsSentWithoutWindowSpace() throws {
+        let (client, server) = try self.openChannel()
+        // Unread data keeps the server from giving window back.
+        try server.channel.setOption(ChannelOptions.autoRead, value: false).wait()
+        let window = Constants.defaultMaximumChannelPacketSize * Constants.channelWindowSizePacketMultiple
+        // One read is outstanding from the time autoRead was on; this byte takes it.
+        try self.assertSent(client.write("x"))
+        try self.assertSent(client.write(String(repeating: "y", count: window - 1)))
+        XCTAssertFalse(client.channel.isWritable)
+
+        try self.assertSent(client.channel.close(mode: .output))
+        XCTAssertEqual(client.channelEvents, [.outputClosed])
+
+        server.channel.read()
+        try self.channel.interactInMemory()
+        XCTAssertEqual(server.strings.reduce(0) { $0 + $1.utf8.count }, window)
+        XCTAssertEqual(server.channelEvents, [.inputClosed])
+        XCTAssertEqual(client.errors.errors.count, 0)
+        XCTAssertEqual(server.errors.errors.count, 0)
+    }
 }

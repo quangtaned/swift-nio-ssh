@@ -703,8 +703,8 @@ extension SSHChildChannel {
 
     /// Delivers all pending flushed writes to the parent channel.
     private func deliverPendingWrites() {
-        while self.pendingWritesFromChannel.hasMark, self.writabilityManager.windowSpaceOnNetwork > 0,
-            var write = self.pendingWritesFromChannel.first
+        while self.pendingWritesFromChannel.hasMark, var write = self.pendingWritesFromChannel.first,
+            self.writabilityManager.windowSpaceOnNetwork > 0 || !write.0.needsWindowSpace
         {
             let maxWriteLength = min(self.writabilityManager.windowSpaceOnNetwork, Int(self.peerMaxMessageSize))
             let (actualWrite, excess) = write.0.trim(maxLength: maxWriteLength)
@@ -1211,6 +1211,16 @@ extension SSHChildChannel {
                 return d.data.readableBytes
             case .eof:
                 return 0
+            }
+        }
+
+        /// Data waits for the peer's window. EOF doesn't: RFC 4254 § 5.3 lets us send it when no window is available.
+        var needsWindowSpace: Bool {
+            switch self {
+            case .data:
+                return true
+            case .eof:
+                return false
             }
         }
 
