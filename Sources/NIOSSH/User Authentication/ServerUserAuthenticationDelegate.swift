@@ -47,7 +47,15 @@ public protocol NIOSSHServerUserAuthenticationDelegate {
     /// If the client abandons the attempt, `stepPromise` is failed with
     /// ``NIOSSHError/ErrorType/keyboardInteractiveRequestWithdrawn`` and completing it has no effect.
     ///
-    /// The default implementation refuses the attempt.
+    /// To refuse an answer, finish with a failure instead of asking again (RFC 4256 § 3.4). Only the attempts of a client
+    /// count towards ``SSHServerConfiguration/maxAuthAttempts``, not its answers, so a delegate that asks again has to
+    /// limit how often it does.
+    ///
+    /// Complete `stepPromise` with ``NIOSSHKeyboardInteractiveStep/finish(_:)`` also if something goes wrong. Failing the
+    /// promise sends nothing, and the client goes on waiting.
+    ///
+    /// The default implementation refuses every attempt. Implement this method if ``supportedAuthenticationMethods``
+    /// contains ``NIOSSHAvailableUserAuthenticationMethods/keyboardInteractive``.
     ///
     /// - parameters:
     ///     - username: The username for which the client would like to authenticate.
