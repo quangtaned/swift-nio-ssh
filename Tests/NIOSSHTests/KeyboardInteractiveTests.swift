@@ -15,6 +15,7 @@
 import Crypto
 import NIOCore
 import NIOEmbedded
+import NIOPosix
 import XCTest
 
 @testable import NIOSSH
@@ -147,6 +148,39 @@ final class KeyboardInteractiveMessagesTests: XCTestCase {
             }
             XCTAssertNil(try buffer.readSSHMessage(method: .keyboardInteractive))
         }
+    }
+
+    func testTextThatIsNotUTF8() throws {
+        let bytes: [UInt8] = [0x43, 0xFF, 0x20, 0xC3, 0x28, 0xE2, 0x82]
+        let shown = String(decoding: bytes, as: UTF8.self)
+        XCTAssertTrue(shown.contains("\u{FFFD}"))
+
+        var request = self.payload(60) {
+            $0.writeSSHString(bytes)
+            $0.writeSSHString(bytes)
+            $0.writeSSHString(bytes)
+            $0.writeInteger(UInt32(1))
+            $0.writeSSHString(bytes)
+            $0.writeInteger(UInt8(1))
+        }
+        let expected = NIOSSHKeyboardInteractiveRequest(
+            name: shown,
+            instruction: shown,
+            prompts: [.init(prompt: shown, echo: true)]
+        )
+        XCTAssertEqual(
+            try request.readSSHMessage(method: .keyboardInteractive),
+            .userAuthInfoRequest(.init(request: expected))
+        )
+
+        var response = self.payload(61) {
+            $0.writeInteger(UInt32(1))
+            $0.writeSSHString(bytes)
+        }
+        XCTAssertEqual(
+            try response.readSSHMessage(method: .keyboardInteractive),
+            .userAuthInfoResponse(.init(response: .init(answers: [shown])))
+        )
     }
 
     func testMessageNumbersDependOnTheMethod() throws {
@@ -571,16 +605,21 @@ final class KeyboardInteractiveTests: XCTestCase {
 
     // MARK: The client's answer comes too late, or not at all
 
-    /// Lets the server end a request while the user is typing, and then answers it.
+    /// Lets the server end the request of the last round while the user is typing, and then answers it.
     private func assertLateAnswerIsDropped(
+        rounds: Int = 1,
         errors: [NIOSSHError.ErrorType] = [],
         file: StaticString = #filePath,
         line: UInt = #line,
         _ interruption: () throws -> Void
     ) throws {
         let client = ClientDelegate([.keyboardInteractive])
-        try self.connect(client, ServerDelegate([self.code]))
-        XCTAssertEqual(client.requests.count, 1, file: file, line: line)
+        try self.connect(client, ServerDelegate(Array(repeating: self.code, count: rounds)))
+        for _ in 1..<rounds {
+            client.answer("1")
+            self.interact()
+        }
+        XCTAssertEqual(client.requests.count, rounds, file: file, line: line)
 
         try interruption()
         self.channel.run()
@@ -588,7 +627,8 @@ final class KeyboardInteractiveTests: XCTestCase {
         client.answer(secret)
         self.interact()
 
-        XCTAssertEqual(self.clientNumbers, [50], file: file, line: line)
+        let sent: [UInt8] = [50] + Array(repeating: 61, count: rounds - 1)
+        XCTAssertEqual(self.clientNumbers, sent, file: file, line: line)
         self.assertErrors(self.clientErrors, errors, file: file, line: line)
     }
 
@@ -629,6 +669,37 @@ final class KeyboardInteractiveTests: XCTestCase {
             payload.writeRepeatingByte(0, count: 12)
             payload.writeInteger(UInt32.max)
             try self.sendToClient(payload)
+        }
+    }
+
+    /// SSH_MSG_KEXINIT is accepted once user authentication is over, and is a protocol violation before.
+    func testAnswerAfterKeyExchangeMessage() throws {
+        // The cookie, ten empty lists of names, a boolean and a reserved number.
+        var payload = ByteBuffer(integer: SSHMessage.KeyExchangeMessage.id)
+        payload.writeRepeatingByte(0, count: 16 + 10 * 4 + 1 + 4)
+
+        var sent: Int?
+        try self.assertLateAnswerIsDropped(errors: [.protocolViolation]) {
+            sent = ClientTransportProtection.last?.sent.count
+            try self.sendToClient(payload)
+        }
+        XCTAssertNotNil(sent)
+        XCTAssertEqual(ClientTransportProtection.last?.sent.count, sent)
+    }
+
+    func testInterruptionsInTheSecondRound() throws {
+        let refusal = SSHMessage.UserAuthFailureMessage(authentications: ["password"], partialSuccess: false)
+        let another = NIOSSHKeyboardInteractiveRequest(name: "third", prompts: [])
+        let interruptions: [(message: SSHMessage, errors: [NIOSSHError.ErrorType])] = [
+            (.userAuthSuccess, []),
+            (.userAuthFailure(refusal), []),
+            (.disconnect(.init(reason: 2, description: "timeout", tag: "")), []),
+            (.userAuthInfoRequest(.init(request: another)), [.protocolViolation]),
+        ]
+        for (message, errors) in interruptions {
+            self.tearDown()
+            self.setUp()
+            try self.assertLateAnswerIsDropped(rounds: 2, errors: errors) { try self.sendToClient(message) }
         }
     }
 
@@ -889,5 +960,144 @@ private final class HeldPasswordDelegate: NIOSSHServerUserAuthenticationDelegate
         responsePromise: EventLoopPromise<NIOSSHUserAuthenticationOutcome>
     ) {
         self.promise = responsePromise
+    }
+}
+
+/// The answers come from the thread of the test, while the connection has an event loop with a thread of its own.
+@available(iOS 13.2, macOS 10.15, watchOS 6.1, tvOS 13.2, *)
+final class KeyboardInteractiveThreadTests: XCTestCase {
+    private typealias Answer = EventLoopPromise<NIOSSHKeyboardInteractiveResponse>
+
+    private final class ClientDelegate: NIOSSHClientUserAuthenticationDelegate {
+        private let asked: EventLoopPromise<Answer>
+
+        init(asked: EventLoopPromise<Answer>) {
+            self.asked = asked
+        }
+
+        func nextAuthenticationType(
+            availableMethods: NIOSSHAvailableUserAuthenticationMethods,
+            nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
+        ) {
+            nextChallengePromise.succeed(.init(username: "user23", serviceName: "", offer: .keyboardInteractive))
+        }
+
+        func keyboardInteractiveRequestReceived(
+            _ request: NIOSSHKeyboardInteractiveRequest,
+            responsePromise: EventLoopPromise<NIOSSHKeyboardInteractiveResponse>
+        ) {
+            self.asked.succeed(responsePromise)
+        }
+    }
+
+    /// Completes both promises at the latest when the connection ends, so that no test waits for ever.
+    private final class SignInHandler: ChannelInboundHandler {
+        typealias InboundIn = Any
+
+        private let asked: EventLoopPromise<Answer>
+        private let signedIn: EventLoopPromise<Void>
+
+        init(asked: EventLoopPromise<Answer>, signedIn: EventLoopPromise<Void>) {
+            self.asked = asked
+            self.signedIn = signedIn
+        }
+
+        func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+            if event is UserAuthSuccessEvent {
+                self.signedIn.succeed(())
+            }
+            context.fireUserInboundEventTriggered(event)
+        }
+
+        func errorCaught(context: ChannelHandlerContext, error: Error) {
+            self.asked.fail(error)
+            self.signedIn.fail(error)
+            context.close(promise: nil)
+        }
+
+        func handlerRemoved(context: ChannelHandlerContext) {
+            self.asked.fail(ChannelError.eof)
+            self.signedIn.fail(ChannelError.eof)
+        }
+    }
+
+    private var group: MultiThreadedEventLoopGroup!
+    private var server: Channel!
+    private var client: Channel!
+    private var asked: EventLoopPromise<Answer>!
+    private var signedIn: EventLoopPromise<Void>!
+
+    override func setUpWithError() throws {
+        self.group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let asked = self.group.next().makePromise(of: Answer.self)
+        let signedIn = self.group.next().makePromise(of: Void.self)
+        (self.asked, self.signedIn) = (asked, signedIn)
+
+        self.server = try ServerBootstrap(group: self.group)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    let question = NIOSSHKeyboardInteractiveRequest(prompts: [.init(prompt: "Code: ", echo: false)])
+                    let configuration = SSHServerConfiguration(
+                        hostKeys: [.init(ed25519Key: .init())],
+                        userAuthDelegate: ServerDelegate([.request(question), .finish(.success)])
+                    )
+                    let ssh = NIOSSHHandler(
+                        role: .server(configuration),
+                        allocator: channel.allocator,
+                        inboundChildChannelInitializer: nil
+                    )
+                    try channel.pipeline.syncOperations.addHandler(ssh)
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).wait()
+        let address = try XCTUnwrap(self.server.localAddress)
+
+        self.client = try ClientBootstrap(group: self.group)
+            .channelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    let configuration = SSHClientConfiguration(
+                        userAuthDelegate: ClientDelegate(asked: asked),
+                        serverAuthDelegate: AcceptAllHostKeysDelegate()
+                    )
+                    let ssh = NIOSSHHandler(
+                        role: .client(configuration),
+                        allocator: channel.allocator,
+                        inboundChildChannelInitializer: nil
+                    )
+                    try channel.pipeline.syncOperations.addHandler(ssh)
+                    try channel.pipeline.syncOperations.addHandler(SignInHandler(asked: asked, signedIn: signedIn))
+                }
+            }
+            .connect(to: address).wait()
+
+        // A connection that hangs must not hang the suite.
+        let client: Channel = self.client
+        client.eventLoop.scheduleTask(in: .minutes(1)) { client.close(promise: nil) }
+    }
+
+    override func tearDownWithError() throws {
+        try? self.client?.close().wait()
+        try? self.server?.close().wait()
+        // For a connection that was never made.
+        self.asked.fail(ChannelError.eof)
+        self.signedIn.fail(ChannelError.eof)
+        try self.group.syncShutdownGracefully()
+    }
+
+    func testAnswerFromAnotherThread() throws {
+        let answer = try self.asked.futureResult.wait()
+        XCTAssertFalse(self.client.eventLoop.inEventLoop)
+        answer.succeed(.init(answers: ["1"]))
+        XCTAssertNoThrow(try self.signedIn.futureResult.wait())
+    }
+
+    func testAnswerFromAnotherThreadAfterTheEndOfTheConnection() throws {
+        let answer = try self.asked.futureResult.wait()
+        try self.client.close().wait()
+        XCTAssertThrowsError(try answer.futureResult.wait()) { error in
+            XCTAssertEqual((error as? NIOSSHError)?.type, .keyboardInteractiveRequestWithdrawn)
+        }
+        answer.succeed(.init(answers: [secret]))
+        XCTAssertThrowsError(try self.signedIn.futureResult.wait())
     }
 }
