@@ -63,6 +63,15 @@ public protocol NIOSSHClientUserAuthenticationDelegate {
         _ request: NIOSSHKeyboardInteractiveRequest,
         responsePromise: EventLoopPromise<NIOSSHKeyboardInteractiveResponse>
     )
+
+    /// Called when the server has accepted the last offer, but requires further authentication.
+    ///
+    /// ``nextAuthenticationType(availableMethods:nextChallengePromise:)`` is called directly afterwards, with the same
+    /// methods. The default implementation does nothing.
+    ///
+    /// - parameters:
+    ///     - remainingMethods: The authentication methods that can continue the authentication.
+    func authenticationPartiallySucceeded(remainingMethods: NIOSSHAvailableUserAuthenticationMethods)
 }
 
 extension NIOSSHClientUserAuthenticationDelegate {
@@ -74,4 +83,6 @@ extension NIOSSHClientUserAuthenticationDelegate {
             NIOSSHError.invalidKeyboardInteractiveResponse(reason: "the delegate does not answer requests")
         )
     }
+
+    public func authenticationPartiallySucceeded(remainingMethods: NIOSSHAvailableUserAuthenticationMethods) {}
 }

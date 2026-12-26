@@ -251,7 +251,11 @@ extension UserAuthenticationStateMachine {
             self.endKeyboardInteractive()
             self.state = .awaitingNextRequest(attempts: attempts)
             precondition(responseCount == 1, "We don't support parallel authentication attempts yet!")
-            return self.requestNextAuthRequest(methods: .init(message), delegate: delegate)
+            let methods = NIOSSHAvailableUserAuthenticationMethods(message)
+            if message.partialSuccess {
+                delegate.authenticationPartiallySucceeded(remainingMethods: methods)
+            }
+            return self.requestNextAuthRequest(methods: methods, delegate: delegate)
         case (.client, .authenticationSucceeded):
             // We should ignore all further auth messages in this state.
             return nil
