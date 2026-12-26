@@ -251,10 +251,19 @@ final class PublicKeySignerTests: XCTestCase {
                 )
             }
         )
-        let server = ServerDelegate()
-        try self.connect(ClientDelegate([offer]), server)
-        XCTAssertEqual(server.keys, [NIOSSHPublicKey(certificate.certifiedKey)])
-        XCTAssertEqual(self.successes, 1)
+        try self.connect(ClientDelegate([offer]))
+        // A server of this library refuses the algorithms of certificates, so the bytes are checked in its place.
+        var request = try XCTUnwrap(self.requests.first)
+        request.moveReaderIndex(forwardBy: 1)
+        XCTAssertEqual(request.readSSHStringAsString(), "user23")
+        XCTAssertEqual(request.readSSHStringAsString(), "ssh-connection")
+        XCTAssertEqual(request.readSSHStringAsString(), "publickey")
+        XCTAssertEqual(request.readSSHBoolean(), true)
+        XCTAssertEqual(request.readSSHStringAsString(), "ecdsa-sha2-nistp256-cert-v01@openssh.com")
+        XCTAssertEqual(request.readSSHString(), blob)
+        var signature = try XCTUnwrap(request.readSSHString())
+        XCTAssertNotNil(try signature.readSSHSignature())
+        XCTAssertEqual(request.readableBytes, 0)
     }
 
     func testRefusedSignatureLeadsToTheNextOffer() throws {

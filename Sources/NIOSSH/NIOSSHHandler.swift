@@ -277,6 +277,8 @@ extension NIOSSHHandler: ChannelDuplexHandler {
             future.hop(to: context.eventLoop).assumeIsolatedUnsafeUnchecked().whenComplete { result in
                 switch result {
                 case .success(.some(let message)):
+                    // A delegate can take its time. What it provides after the end is not sent any more.
+                    guard context.channel.isActive, !self.inboundProcessingFailed else { return }
                     do {
                         try self.writeMessage(message, context: context)
                         self.sendHeldMessagesIfPossible(context: context)
