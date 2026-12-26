@@ -429,8 +429,8 @@ extension ChildChannelStateMachine {
     }
 
     mutating func sendChannelEOF(_ message: SSHMessage.ChannelEOFMessage) throws {
-        // We can send channelEOF at any point after the channel is active, so long as we don't send it twice. It doesn't
-        // matter whether the peer has sent its own: each EOF ends one direction only.
+        // We can send channelEOF at any point after the channel is active, so long as we don't send it twice. It
+        // doesn't matter whether the peer has sent its own: each EOF ends one direction only.
         switch self.state {
         case .active(let channelID):
             precondition(message.recipientChannel == channelID.peerChannelID)
