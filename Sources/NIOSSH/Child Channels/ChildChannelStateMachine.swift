@@ -429,13 +429,14 @@ extension ChildChannelStateMachine {
     }
 
     mutating func sendChannelEOF(_ message: SSHMessage.ChannelEOFMessage) throws {
-        // We can send channelEOF at any point after the channel is active, so long as we don't send it twice.
+        // We can send channelEOF at any point after the channel is active, so long as we don't send it twice. It doesn't
+        // matter whether the peer has sent its own: each EOF ends one direction only.
         switch self.state {
         case .active(let channelID):
             precondition(message.recipientChannel == channelID.peerChannelID)
             self.state = .halfClosedLocal(channelID: channelID)
 
-        case .halfClosedLocal(let channelID):
+        case .halfClosedRemote(let channelID):
             precondition(message.recipientChannel == channelID.peerChannelID)
             self.state = .quiescent(channelID: channelID)
 
@@ -443,7 +444,7 @@ extension ChildChannelStateMachine {
             // In the idle state we haven't either sent a channel open or received one. This is not really possible.
             preconditionFailure("Somehow sent channel EOF for idle channel")
 
-        case .requestedLocally, .requestedRemotely, .halfClosedRemote, .quiescent, .closedLocally, .closedRemotely,
+        case .requestedLocally, .requestedRemotely, .halfClosedLocal, .quiescent, .closedLocally, .closedRemotely,
             .closed:
             throw NIOSSHError.protocolViolation(protocolName: "channel", violation: "Sent EOF out of sequence.")
         }
