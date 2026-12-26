@@ -75,6 +75,9 @@ public final class NIOSSHHandler {
     // The number of bytes of channel data in `heldMessages`.
     private var heldChannelData: Int = 0
 
+    // The number of replies to requests of the peer in `heldMessages`.
+    private var heldReplies: Int = 0
+
     // Whether we told the child channels to stop writing because of `heldChannelData`.
     private var childChannelsPaused: Bool = false
 
@@ -204,6 +207,13 @@ extension NIOSSHHandler: ChannelDuplexHandler {
                 loop: context.eventLoop
             ) {
                 try self.processInboundMessageResult(result, context: context)
+
+                guard self.heldReplies <= Constants.maximumHeldReplies else {
+                    throw NIOSSHError.protocolViolation(
+                        protocolName: "connection",
+                        violation: "Too many requests during a key re-exchange"
+                    )
+                }
             }
         } catch {
             // Errors here are protocol violations from the peer and are fatal to the connection. Report the
@@ -559,6 +569,7 @@ extension NIOSSHHandler {
 
         self.heldMessages.append((message: message, promise: promise))
         self.heldChannelData += message.channelDataLength
+        self.heldReplies += message.isReply ? 1 : 0
 
         if !self.childChannelsPaused, self.heldChannelData > Constants.maximumHeldChannelData {
             self.childChannelsPaused = true
@@ -572,6 +583,7 @@ extension NIOSSHHandler {
     private func sendHeldMessagesIfPossible(context: ChannelHandlerContext) {
         while !self.stateMachine.mustHoldChannelMessages, let next = self.heldMessages.popFirst() {
             self.heldChannelData -= next.message.channelDataLength
+            self.heldReplies -= next.message.isReply ? 1 : 0
             do {
                 try self.writeMessage(SSHMultiMessage(next.message), context: context, promise: next.promise)
             } catch {
@@ -590,6 +602,7 @@ extension NIOSSHHandler {
         let messages = self.heldMessages
         self.heldMessages = CircularBuffer()
         self.heldChannelData = 0
+        self.heldReplies = 0
         for next in messages {
             next.promise?.fail(error)
         }
@@ -606,6 +619,17 @@ extension SSHMessage {
             return message.data.readableBytes
         default:
             return 0
+        }
+    }
+
+    /// Whether this message answers a global request, a channel request or a request to open a channel.
+    fileprivate var isReply: Bool {
+        switch self {
+        case .requestSuccess, .requestFailure, .channelSuccess, .channelFailure, .channelOpenConfirmation,
+            .channelOpenFailure:
+            return true
+        default:
+            return false
         }
     }
 }

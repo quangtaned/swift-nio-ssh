@@ -56,6 +56,10 @@ public enum Constants: Sendable {
     /// This is one receive window of the default size, more than one channel can fill with most peers.
     static let maximumHeldChannelData: Int = defaultMaximumChannelPacketSize * channelWindowSizePacketMultiple
 
+    /// How many replies to the peer's requests a connection holds during a key re-exchange. The peer decides how many
+    /// requests it sends before it answers our SSH_MSG_KEXINIT, and only messages already under way are to be expected.
+    static let maximumHeldReplies: Int = 1024
+
     public static let bundledTransportProtectionSchemes: [(NIOSSHTransportProtection & _NIOSSHSendableMetatype).Type] =
         [
             AES256GCMOpenSSHTransportProtection.self, AES128GCMOpenSSHTransportProtection.self,

@@ -91,6 +91,31 @@ private final class HeldValidationDelegate: NIOSSHClientServerAuthenticationDele
     }
 }
 
+/// Records the errors that reach the end of the connection's pipeline and keeps the connection open.
+private final class ConnectionErrorRecorder: ChannelInboundHandler {
+    typealias InboundIn = Any
+
+    private(set) var errors: [NIOSSHError.ErrorType?] = []
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        self.errors.append((error as? NIOSSHError)?.type)
+    }
+}
+
+/// Refuses every environment request.
+private final class RequestRefuser: ChannelInboundHandler {
+    typealias InboundIn = SSHChannelData
+
+    private(set) var requests = 0
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if event is SSHChannelRequestEvent.EnvironmentRequest {
+            self.requests += 1
+            context.triggerUserOutboundEvent(ChannelFailureEvent(), promise: nil)
+        }
+    }
+}
+
 /// What `NIOSSHHandler` does with the connection protocol messages it may not send between its SSH_MSG_KEXINIT and its
 /// SSH_MSG_NEWKEYS (RFC 4253 § 7.1).
 final class RekeyHeldMessagesTests: XCTestCase {
@@ -277,6 +302,87 @@ final class RekeyHeldMessagesTests: XCTestCase {
         held.succeed(())
         try self.channel.interactInMemory()
         XCTAssertTrue(refused.value, "the request was not sent")
+    }
+
+    // MARK: Replies
+
+    /// The peer may send any number of requests before its own KEXINIT, and each may ask for a reply. We hold 1024 of
+    /// these replies. One more ends the connection's inbound processing.
+    private func assertHeldRepliesAreLimited(_ sendRequest: (NIOSSHHandler, Channel) -> Void) throws {
+        for count in [1024, 1025] {
+            self.channel = BackToBackEmbeddedChannel()
+            try self.connect()
+            let errors = ConnectionErrorRecorder()
+            try self.channel.client.pipeline.syncOperations.addHandler(errors)
+            let (client, server) = try self.openChannel()
+            let refuser = RequestRefuser()
+            try client.pipeline.syncOperations.addHandler(refuser)
+
+            try XCTUnwrap(self.channel.clientSSHHandler)._rekey()
+            let serverHandler = try XCTUnwrap(self.channel.serverSSHHandler)
+            for _ in 0..<count {
+                sendRequest(serverHandler, server)
+            }
+            self.channel.run()
+            while let datum = try self.channel.server.readOutbound(as: IOData.self) {
+                try self.channel.client.writeInbound(datum)
+            }
+
+            if count == 1024 {
+                XCTAssertEqual(errors.errors, [])
+                try self.channel.interactInMemory()
+                // The connection still works, and the count starts again with the next key exchange.
+                try XCTUnwrap(self.channel.clientSSHHandler)._rekey()
+                sendRequest(serverHandler, server)
+                try self.channel.interactInMemory()
+                XCTAssertEqual(errors.errors, [])
+            } else {
+                XCTAssertEqual(errors.errors, [.protocolViolation])
+                let requests = refuser.requests
+                server.triggerUserOutboundEvent(
+                    SSHChannelRequestEvent.EnvironmentRequest(wantReply: true, name: "A", value: ""),
+                    promise: nil
+                )
+                while let datum = try self.channel.server.readOutbound(as: IOData.self) {
+                    try self.channel.client.writeInbound(datum)
+                }
+                XCTAssertEqual(refuser.requests, requests, "read on after the error")
+
+                self.channel.client.close(promise: nil)
+                self.channel.run()
+                try self.discardOutbound()
+            }
+            try self.channel.finish()
+        }
+    }
+
+    func testHeldRepliesToGlobalRequestsAreLimited() throws {
+        try self.assertHeldRepliesAreLimited { handler, _ in
+            handler.sendGlobalRequestMessage(
+                .init(wantReply: true, type: .unknown("keepalive@openssh.com", ByteBuffer()))
+            )
+        }
+    }
+
+    func testHeldRepliesToForwardingRequestsAreLimited() throws {
+        try self.assertHeldRepliesAreLimited { handler, _ in
+            handler.sendTCPForwardingRequest(.listen(host: "", port: 0))
+        }
+    }
+
+    func testHeldRepliesToChannelRequestsAreLimited() throws {
+        try self.assertHeldRepliesAreLimited { _, channel in
+            channel.triggerUserOutboundEvent(
+                SSHChannelRequestEvent.EnvironmentRequest(wantReply: true, name: "A", value: ""),
+                promise: nil
+            )
+        }
+    }
+
+    func testHeldRepliesToChannelOpensAreLimited() throws {
+        try self.assertHeldRepliesAreLimited { handler, _ in
+            handler.createChannel(nil, nil)
+        }
     }
 
     // MARK: Writability
