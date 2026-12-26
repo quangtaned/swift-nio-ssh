@@ -2406,6 +2406,68 @@ final class ChildChannelMultiplexerTests: XCTestCase {
         )
     }
 
+    /// A channel can't carry data to a peer whose maximum packet size is 0, so we refuse to open it.
+    func testInboundChannelWithoutMaximumPacketSizeIsRefused() throws {
+        var initializedChannels = 0
+        let harness = self.harness { channel, _ in
+            initializedChannels += 1
+            return channel.eventLoop.makeSucceededFuture(())
+        }
+        defer {
+            harness.finish()
+        }
+
+        XCTAssertNoThrow(try harness.multiplexer.receiveMessage(self.openRequest(channelID: 1, maxPacketSize: 0)))
+        XCTAssertEqual(initializedChannels, 0)
+        XCTAssertEqual(harness.flushedMessages.count, 1)
+        self.assertChannelOpenFailure(harness.flushedMessages.first, recipientChannel: 1)
+        harness.eventLoop.run()
+
+        // Other channels are not affected.
+        XCTAssertNoThrow(try harness.multiplexer.receiveMessage(self.openRequest(channelID: 2, maxPacketSize: 1)))
+        XCTAssertEqual(initializedChannels, 1)
+        XCTAssertEqual(harness.flushedMessages.count, 2)
+        self.assertChannelOpenConfirmation(harness.flushedMessage(1), recipientChannel: 2)
+    }
+
+    /// The peer has opened the channel when it confirms it, so refusing the confirmation takes a CHANNEL_CLOSE.
+    func testConfirmationWithoutMaximumPacketSizeClosesTheChannel() throws {
+        let harness = self.harnessForbiddingInboundChannels()
+        defer {
+            harness.finish()
+        }
+
+        let openError = NIOLoopBoundBox<Error?>(nil, eventLoop: harness.eventLoop)
+        let writeError = NIOLoopBoundBox<Error?>(nil, eventLoop: harness.eventLoop)
+        let opened = harness.eventLoop.makePromise(of: Channel.self)
+        opened.futureResult.whenFailure { openError.value = $0 }
+        var childChannel: Channel?
+        harness.multiplexer.createChildChannel(opened, channelType: .session) { channel, _ in
+            childChannel = channel
+            return channel.eventLoop.makeSucceededFuture(())
+        }
+        let channel = try XCTUnwrap(childChannel)
+        channel.write(SSHChannelData(type: .channel, data: .byteBuffer(ByteBuffer(string: "early"))))
+            .whenFailure { writeError.value = $0 }
+
+        let channelID = try XCTUnwrap(self.assertChannelOpen(harness.flushedMessages.first))
+        XCTAssertNoThrow(
+            try harness.multiplexer.receiveMessage(
+                self.openConfirmation(originalChannelID: channelID, peerChannelID: 1, maxPacketSize: 0)
+            )
+        )
+        harness.eventLoop.run()
+
+        XCTAssertEqual((openError.value as? NIOSSHError)?.type, .protocolViolation)
+        XCTAssertEqual((writeError.value as? NIOSSHError)?.type, .protocolViolation)
+        XCTAssertFalse(channel.isActive)
+        XCTAssertEqual(harness.flushedMessages.count, 2)
+        self.assertChannelClose(harness.flushedMessage(1), recipientChannel: 1)
+
+        // The peer answers our CHANNEL_CLOSE.
+        XCTAssertNoThrow(try harness.multiplexer.receiveMessage(self.close(peerChannelID: channelID)))
+    }
+
     func testPromiseCompletionDelaysUntilResponse() {
         let harness = self.harnessForbiddingInboundChannels()
         defer {

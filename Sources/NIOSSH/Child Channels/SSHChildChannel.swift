@@ -782,8 +782,18 @@ extension SSHChildChannel {
         }
     }
 
+    private static var missingMaximumPacketSize: NIOSSHError {
+        NIOSSHError.protocolViolation(protocolName: "channel", violation: "Maximum packet size of 0")
+    }
+
     private func handleInboundChannelOpen(_ message: SSHMessage.ChannelOpenMessage) throws {
         self.state.receiveChannelOpen(message)
+
+        // RFC 4254 § 5.1: the maximum packet size limits each data packet we send. With 0 we could never send data.
+        guard message.maximumPacketSize > 0 else {
+            self.initializerFailed(error: Self.missingMaximumPacketSize)
+            return
+        }
 
         // Window size starts at zero, so we treat this as an increment. However, we disregard whether this changed
         // the writability value, as we lie about writability until we're active anyway.
@@ -797,6 +807,11 @@ extension SSHChildChannel {
 
     private func handleInboundChannelOpenConfirmation(_ message: SSHMessage.ChannelOpenConfirmationMessage) throws {
         try self.state.receiveChannelOpenConfirmation(message)
+
+        // As in handleInboundChannelOpen. The channel is open for the peer, so failing here sends a CHANNEL_CLOSE.
+        guard message.maximumPacketSize > 0 else {
+            throw Self.missingMaximumPacketSize
+        }
 
         // Window size starts at zero, so we treat this as an increment. However, we disregard whether this changed
         // the writability value, as we lie about writability until we're active anyway.
