@@ -60,6 +60,10 @@ public enum Constants: Sendable {
     /// requests it sends before it answers our SSH_MSG_KEXINIT, and only messages already under way are to be expected.
     static let maximumHeldReplies: Int = 1024
 
+    /// How many requests for information a client accepts in one keyboard-interactive attempt. RFC 4256 sets no limit,
+    /// but requests without prompts are answered without the user, so nothing else would end them.
+    static let maximumKeyboardInteractiveRequests: Int = 100
+
     public static let bundledTransportProtectionSchemes: [(NIOSSHTransportProtection & _NIOSSHSendableMetatype).Type] =
         [
             AES256GCMOpenSSHTransportProtection.self, AES128GCMOpenSSHTransportProtection.self,

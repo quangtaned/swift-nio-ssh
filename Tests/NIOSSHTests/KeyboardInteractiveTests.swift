@@ -681,6 +681,38 @@ final class KeyboardInteractiveTests: XCTestCase {
 
     // MARK: Hostile servers
 
+    func testAsManyRequestsAsAllowed() throws {
+        let text = NIOSSHKeyboardInteractiveStep.request(.init(instruction: "wait", prompts: []))
+        let client = ClientDelegate([.keyboardInteractive])
+        let limit = Constants.maximumKeyboardInteractiveRequests
+        try self.connect(client, ServerDelegate(Array(repeating: text, count: limit) + [.finish(.success)]))
+        XCTAssertEqual(client.requests.count, limit)
+        XCTAssertEqual(self.successes, 1)
+        self.assertErrors(self.clientErrors, [])
+    }
+
+    func testMoreRequestsThanAllowedInOneRead() throws {
+        let client = ClientDelegate([.keyboardInteractive])
+        try self.connect(client, ServerDelegate([]))
+        let limit = Constants.maximumKeyboardInteractiveRequests
+
+        var payload = ByteBuffer()
+        payload.writeSSHMessage(.userAuthInfoRequest(.init(request: .init(instruction: "wait", prompts: []))))
+        let protection = try XCTUnwrap(ServerTransportProtection.last)
+        var packets = ByteBuffer()
+        for _ in 0...limit {
+            packets.writeImmutableBuffer(try protection.packet(payload))
+        }
+        _ = try? self.channel.client.writeInbound(packets)
+        self.interact()
+
+        XCTAssertEqual(client.requests.count, limit)
+        XCTAssertEqual(self.clientNumbers.filter { $0 == 61 }.count, limit)
+        self.assertErrors(self.clientErrors, [.protocolViolation])
+        let error = try XCTUnwrap(self.clientErrors.errors.first)
+        XCTAssertTrue("\(error)".contains("more than \(limit) requests"), "\(error)")
+    }
+
     func testRequestDuringAnotherMethod() throws {
         for message in [
             SSHMessage.userAuthInfoRequest(.init(request: .init(prompts: []))),

@@ -295,6 +295,15 @@ extension UserAuthenticationStateMachine {
             )
         }
 
+        exchange.requestCount += 1
+        guard exchange.requestCount <= Constants.maximumKeyboardInteractiveRequests else {
+            throw NIOSSHError.protocolViolation(
+                protocolName: Self.protocolName,
+                violation: "more than \(Constants.maximumKeyboardInteractiveRequests) requests for information in one "
+                    + "keyboard-interactive attempt"
+            )
+        }
+
         let promptCount = message.request.prompts.count
         let promise = exchange.makeDelegatePromise(of: NIOSSHKeyboardInteractiveResponse.self, on: self.loop)
         if promptCount == 0 {

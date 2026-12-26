@@ -102,6 +102,9 @@ final class KeyboardInteractiveExchange {
 
     private(set) var phase: Phase
 
+    /// How many requests for information the client has received in this attempt.
+    var requestCount = 0
+
     init(username: String) {
         self.username = username
         self.phase = .waitingForPeer(promptCount: 0)
