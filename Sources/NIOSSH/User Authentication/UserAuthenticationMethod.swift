@@ -33,7 +33,13 @@ public struct NIOSSHAvailableUserAuthenticationMethods: OptionSet, Sendable {
     /// Host-based authentication is acceptable.
     public static let hostBased: NIOSSHAvailableUserAuthenticationMethods = .init(rawValue: 1 << 2)
 
-    /// A short-hand for all supported authentication types.
+    /// Keyboard-interactive authentication (RFC 4256) is acceptable.
+    ///
+    /// This is not part of ``all``: a server has to opt in, by adding it to
+    /// ``NIOSSHServerUserAuthenticationDelegate/supportedAuthenticationMethods``.
+    public static let keyboardInteractive: NIOSSHAvailableUserAuthenticationMethods = .init(rawValue: 1 << 3)
+
+    /// A short-hand for all supported authentication types except ``keyboardInteractive``.
     public static let all: NIOSSHAvailableUserAuthenticationMethods = [.publicKey, .password, .hostBased]
 }
 
@@ -49,6 +55,8 @@ extension NIOSSHAvailableUserAuthenticationMethods {
                 self.insert(.password)
             case "hostbased":
                 self.insert(.hostBased)
+            case "keyboard-interactive":
+                self.insert(.keyboardInteractive)
             default:
                 // This is an unknown method, which we ignore.
                 break
@@ -63,7 +71,7 @@ extension NIOSSHAvailableUserAuthenticationMethods {
 
         // We need an array.
         var methods = [Substring]()
-        methods.reserveCapacity(3)
+        methods.reserveCapacity(4)
 
         if self.contains(.password) {
             methods.append("password")
@@ -73,6 +81,9 @@ extension NIOSSHAvailableUserAuthenticationMethods {
         }
         if self.contains(.hostBased) {
             methods.append("hostbased")
+        }
+        if self.contains(.keyboardInteractive) {
+            methods.append("keyboard-interactive")
         }
 
         return methods
@@ -185,6 +196,12 @@ extension NIOSSHUserAuthenticationOffer {
         /// This method is currently unsupported by ``NIOSSH``.
         case hostBased(HostBased)
 
+        /// The client would like to perform keyboard-interactive authentication (RFC 4256).
+        ///
+        /// The server's questions go to
+        /// ``NIOSSHClientUserAuthenticationDelegate/keyboardInteractiveRequestReceived(_:responsePromise:)``.
+        case keyboardInteractive
+
         /// The client believes it does not need authentication.
         case none
     }
@@ -254,6 +271,8 @@ extension SSHMessage.UserAuthRequestMessage {
             self.method = .password(passwordRequest.password)
         case .hostBased:
             fatalError("Unsupported")
+        case .keyboardInteractive:
+            self.method = .keyboardInteractive
         case .none:
             self.method = .none
         }
@@ -278,6 +297,9 @@ enum NIOSSHUserAuthenticationResponseMessage {
     case success
     case failure(SSHMessage.UserAuthFailureMessage)
     case publicKeyOK(SSHMessage.UserAuthPKOKMessage)
+    case infoRequest(SSHMessage.UserAuthInfoRequestMessage)
+    /// The client has abandoned the attempt, which must not be answered (RFC 4252 § 5.1).
+    case abandoned
     case disconnect(SSHMessage.DisconnectMessage)
 }
 

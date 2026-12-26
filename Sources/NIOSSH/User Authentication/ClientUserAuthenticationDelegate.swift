@@ -38,4 +38,40 @@ public protocol NIOSSHClientUserAuthenticationDelegate {
         availableMethods: NIOSSHAvailableUserAuthenticationMethods,
         nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
     )
+
+    /// Called when the server asks questions as part of keyboard-interactive authentication (RFC 4256).
+    ///
+    /// This only happens after offering ``NIOSSHUserAuthenticationOffer/Offer-swift.enum/keyboardInteractive``. A server
+    /// may ask several times during one attempt, but never before the previous questions have been answered.
+    ///
+    /// If `request` has no prompts, ``NIOSSH`` answers it by itself and `responsePromise` is already complete. The name
+    /// and the instruction should be displayed nevertheless.
+    ///
+    /// If the answers aren't needed any more, because the server has decided without them or the connection has ended,
+    /// ``NIOSSH`` fails `responsePromise` with ``NIOSSHError/ErrorType/keyboardInteractiveRequestWithdrawn``. Observe its
+    /// `futureResult` to stop asking the user. Completing the promise afterwards has no effect.
+    ///
+    /// Failing `responsePromise` sends nothing to the server and fires the error through the channel pipeline. The same
+    /// happens if the number of answers differs from the number of prompts.
+    ///
+    /// The default implementation fails `responsePromise`.
+    ///
+    /// - parameters:
+    ///     - request: The questions of the server.
+    ///     - responsePromise: An `EventLoopPromise` to be fulfilled with one answer for each prompt.
+    func keyboardInteractiveRequestReceived(
+        _ request: NIOSSHKeyboardInteractiveRequest,
+        responsePromise: EventLoopPromise<NIOSSHKeyboardInteractiveResponse>
+    )
+}
+
+extension NIOSSHClientUserAuthenticationDelegate {
+    public func keyboardInteractiveRequestReceived(
+        _ request: NIOSSHKeyboardInteractiveRequest,
+        responsePromise: EventLoopPromise<NIOSSHKeyboardInteractiveResponse>
+    ) {
+        responsePromise.fail(
+            NIOSSHError.invalidKeyboardInteractiveResponse(reason: "the delegate does not answer requests")
+        )
+    }
 }

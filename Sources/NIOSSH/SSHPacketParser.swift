@@ -111,7 +111,9 @@ struct SSHPacketParser {
         }
     }
 
-    mutating func nextPacket() throws -> SSHMessage? {
+    /// `keyboardInteractive` is passed on to `readSSHMessage(keyboardInteractive:)`. It doesn't matter for plaintext
+    /// packets, as there is no user authentication without encryption.
+    mutating func nextPacket(keyboardInteractive: Bool = false) throws -> SSHMessage? {
         // This parser has a slightly strange strategy: we leave the packet length field in the buffer until we're done.
         // This is necessary because some transport protection schemes need the length field for MACing purposes, and can
         // benefit from us maintaining the state instead of having to do it themselves.
@@ -149,7 +151,11 @@ struct SSHPacketParser {
                 return nil
             }
 
-            if let message = try self.parseCiphertext(length: length, protection: protection) {
+            if let message = try self.parseCiphertext(
+                length: length,
+                protection: protection,
+                keyboardInteractive: keyboardInteractive
+            ) {
                 self.state = .encryptedWaitingForLength(protection, macLength: macLength)
                 self.sequenceNumber &+= 1
                 return message
@@ -157,7 +163,11 @@ struct SSHPacketParser {
             self.state = .encryptedWaitingForBytes(length, protection, macLength: macLength)
             return nil
         case .encryptedWaitingForBytes(let length, let protection, let macLength):
-            if let message = try self.parseCiphertext(length: length, protection: protection) {
+            if let message = try self.parseCiphertext(
+                length: length,
+                protection: protection,
+                keyboardInteractive: keyboardInteractive
+            ) {
                 self.state = .encryptedWaitingForLength(protection, macLength: macLength)
                 self.sequenceNumber &+= 1
                 return message
@@ -360,7 +370,11 @@ struct SSHPacketParser {
         }
     }
 
-    private mutating func parseCiphertext(length: UInt32, protection: NIOSSHTransportProtection) throws -> SSHMessage? {
+    private mutating func parseCiphertext(
+        length: UInt32,
+        protection: NIOSSHTransportProtection,
+        keyboardInteractive: Bool
+    ) throws -> SSHMessage? {
         // `length` comes from decryptLength, so `Int(length) + 4` is no more than Int32.max and
         // cannot overflow, even where Int is 32 bits. See Constants.maximumChannelPacketSize.
         try self.buffer.rewindReaderOnError { buffer in
@@ -369,7 +383,8 @@ struct SSHPacketParser {
             }
 
             var content = try protection.decryptAndVerifyRemainingPacket(&buffer, sequenceNumber: self.sequenceNumber)
-            guard let message = try content.readSSHMessage(), content.readableBytes == 0, buffer.readableBytes == 0
+            guard let message = try content.readSSHMessage(keyboardInteractive: keyboardInteractive),
+                content.readableBytes == 0, buffer.readableBytes == 0
             else {
                 // Throw this error if the content wasn't exactly the right length for the message.
                 throw NIOSSHError.invalidPacketFormat

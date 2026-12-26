@@ -259,6 +259,8 @@ final class UserAuthenticationStateMachineTests: XCTestCase {
                 XCTFail("Unexpected success")
             case .success(.disconnect):
                 XCTFail("Unexpected disconnect")
+            case .success(.infoRequest), .success(.abandoned):
+                XCTFail("Unexpected keyboard-interactive step")
             case .failure(let error):
                 XCTFail("Unexpected error: \(error)")
             }
@@ -289,6 +291,8 @@ final class UserAuthenticationStateMachineTests: XCTestCase {
                 XCTFail("Unexpected failure")
             case .success(.disconnect):
                 XCTFail("Unexpected disconnect")
+            case .success(.infoRequest), .success(.abandoned):
+                XCTFail("Unexpected keyboard-interactive step")
             case .failure(let error):
                 XCTFail("Unexpected error: \(error)")
             }
@@ -320,6 +324,8 @@ final class UserAuthenticationStateMachineTests: XCTestCase {
                 XCTFail("Unexpected failure")
             case .success(.disconnect):
                 XCTFail("Unexpected disconnect")
+            case .success(.infoRequest), .success(.abandoned):
+                XCTFail("Unexpected keyboard-interactive step")
             case .failure(let error):
                 XCTFail("Unexpected error: \(error)")
             }
@@ -347,6 +353,8 @@ final class UserAuthenticationStateMachineTests: XCTestCase {
                 result.value = d
             case .success(.failure):
                 XCTFail("Unexpected plain failure")
+            case .success(.infoRequest), .success(.abandoned):
+                XCTFail("Unexpected keyboard-interactive step")
             case .success(.publicKeyOK):
                 XCTFail("Unexpected public key ok")
             case .success(.success):

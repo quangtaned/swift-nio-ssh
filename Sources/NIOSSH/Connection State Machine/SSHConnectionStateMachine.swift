@@ -310,7 +310,8 @@ struct SSHConnectionStateMachine {
             case .userAuthentication(var state):
                 do {
                     // In this state we tolerate receiving user auth messages.
-                    guard let message = try state.parser.nextPacket() else {
+                    let keyboardInteractive = state.userAuthStateMachine.isKeyboardInteractiveInProgress
+                    guard let message = try state.parser.nextPacket(keyboardInteractive: keyboardInteractive) else {
                         self = .userAuthentication(state)
                         return nil
                     }
@@ -347,7 +348,18 @@ struct SSHConnectionStateMachine {
                         self = .userAuthentication(state)
                         return result
 
+                    case .userAuthInfoRequest(let message):
+                        let result = try state.receiveUserAuthInfoRequest(message)
+                        self = .userAuthentication(state)
+                        return result
+
+                    case .userAuthInfoResponse(let message):
+                        let result = try state.receiveUserAuthInfoResponse(message)
+                        self = .userAuthentication(state)
+                        return result
+
                     case .disconnect:
+                        state.userAuthStateMachine.endKeyboardInteractive()
                         self = .receivedDisconnect(state.role)
                         return .disconnect
 
@@ -975,7 +987,16 @@ struct SSHConnectionStateMachine {
                 try state.writeUserAuthPKOK(message, into: &buffer)
                 self.state = .userAuthentication(state)
 
+            case .userAuthInfoRequest(let message):
+                try state.writeUserAuthInfoRequest(message, into: &buffer)
+                self.state = .userAuthentication(state)
+
+            case .userAuthInfoResponse:
+                try state.serializer.serialize(message: message, to: &buffer)
+                self.state = .userAuthentication(state)
+
             case .disconnect:
+                state.userAuthStateMachine.endKeyboardInteractive()
                 try state.serializer.serialize(message: message, to: &buffer)
                 self.state = .sentDisconnect(state.role)
 
@@ -1211,6 +1232,17 @@ extension SSHConnectionStateMachine {
         enum GlobalRequestResponse {
             case success(SSHMessage.RequestSuccessMessage)
             case failure
+        }
+    }
+}
+
+// MARK: User authentication
+
+extension SSHConnectionStateMachine {
+    /// Drops what the delegate still provides for a keyboard-interactive attempt, as nothing can be sent any more.
+    func endKeyboardInteractive() {
+        if case .userAuthentication(let state) = self.state {
+            state.userAuthStateMachine.endKeyboardInteractive()
         }
     }
 }

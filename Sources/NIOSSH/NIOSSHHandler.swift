@@ -163,6 +163,10 @@ extension NIOSSHHandler: ChannelDuplexHandler {
         while let next = self.pendingChannelInitializations.popFirst() {
             next.promise?.fail(ChannelError.eof)
         }
+
+        // Not in channelInactive: a user authentication delegate is called while the state machine is being modified, and
+        // may close the channel. That calls channelInactive at once, but removes the handlers later.
+        self.stateMachine.endKeyboardInteractive()
     }
 
     public func channelActive(context: ChannelHandlerContext) {
@@ -220,6 +224,7 @@ extension NIOSSHHandler: ChannelDuplexHandler {
             // error and stop processing inbound data, so that a peer cannot keep sending data that we would
             // buffer without bound. Closing the connection is left to the user's pipeline.
             self.inboundProcessingFailed = true
+            self.stateMachine.endKeyboardInteractive()
             context.fireErrorCaught(error)
         }
     }

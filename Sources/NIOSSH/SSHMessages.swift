@@ -38,6 +38,8 @@ enum SSHMessage: Equatable {
     case userAuthSuccess
     case userAuthBanner(UserAuthBannerMessage)
     case userAuthPKOK(UserAuthPKOKMessage)
+    case userAuthInfoRequest(UserAuthInfoRequestMessage)
+    case userAuthInfoResponse(UserAuthInfoResponseMessage)
     case globalRequest(GlobalRequestMessage)
     case requestSuccess(RequestSuccessMessage)
     case requestFailure
@@ -146,6 +148,7 @@ extension SSHMessage {
             case none
             case publicKey(PublicKeyAuthType)
             case password(String)
+            case keyboardInteractive
         }
 
         enum PublicKeyAuthType: Equatable {
@@ -186,6 +189,22 @@ extension SSHMessage {
         static let id: UInt8 = 60
 
         var key: NIOSSHPublicKey
+    }
+
+    // RFC 4256 § 3.2
+    struct UserAuthInfoRequestMessage: Equatable {
+        // SSH_MSG_USERAUTH_INFO_REQUEST. Shares its number with SSH_MSG_USERAUTH_PK_OK.
+        static let id: UInt8 = 60
+
+        var request: NIOSSHKeyboardInteractiveRequest
+    }
+
+    // RFC 4256 § 3.4
+    struct UserAuthInfoResponseMessage: Equatable {
+        // SSH_MSG_USERAUTH_INFO_RESPONSE
+        static let id: UInt8 = 61
+
+        var response: NIOSSHKeyboardInteractiveResponse
     }
 
     struct GlobalRequestMessage: Equatable {
@@ -365,7 +384,10 @@ extension ByteBuffer {
     ///
     /// This function will consume as many bytes as the message should require. If it cannot read enough bytes,
     /// it will return nil.
-    mutating func readSSHMessage() throws -> SSHMessage? {
+    ///
+    /// The meaning of the message numbers 60 to 79 depends on the user authentication method in progress (RFC 4252 § 6).
+    /// `keyboardInteractive` says whether that is keyboard-interactive.
+    mutating func readSSHMessage(keyboardInteractive: Bool = false) throws -> SSHMessage? {
         try self.rewindOnNilOrError { `self` in
             guard let type = self.readInteger(as: UInt8.self) else {
                 return nil
@@ -436,6 +458,16 @@ extension ByteBuffer {
                     return nil
                 }
                 return .userAuthBanner(message)
+            case SSHMessage.UserAuthInfoRequestMessage.id where keyboardInteractive:
+                guard let message = self.readUserAuthInfoRequestMessage() else {
+                    return nil
+                }
+                return .userAuthInfoRequest(message)
+            case SSHMessage.UserAuthInfoResponseMessage.id where keyboardInteractive:
+                guard let message = self.readUserAuthInfoResponseMessage() else {
+                    return nil
+                }
+                return .userAuthInfoResponse(message)
             case SSHMessage.UserAuthPKOKMessage.id:
                 guard let message = try self.readUserAuthPKOKMessage() else {
                     return nil
@@ -678,6 +710,13 @@ extension ByteBuffer {
                 }
 
                 method = .password(password)
+            case "keyboard-interactive":
+                // The language tag is deprecated, and the submethods are a hint that we may ignore.
+                guard self.readSSHString() != nil, self.readSSHString() != nil else {
+                    return nil
+                }
+
+                method = .keyboardInteractive
             case "publickey":
                 guard
                     let expectSignature = self.readSSHBoolean(),
@@ -776,6 +815,53 @@ extension ByteBuffer {
             }
 
             return .init(key: publicKey)
+        }
+    }
+
+    mutating func readUserAuthInfoRequestMessage() -> SSHMessage.UserAuthInfoRequestMessage? {
+        self.rewindReaderOnNil { `self` in
+            guard
+                let name = self.readSSHStringAsString(),
+                let instruction = self.readSSHStringAsString(),
+                self.readSSHString() != nil,  // The language tag, which is deprecated.
+                let promptCount = self.readInteger(as: UInt32.self),
+                // Each prompt takes at least a string length and a boolean.
+                promptCount <= self.readableBytes / 5
+            else {
+                return nil
+            }
+
+            var request = NIOSSHKeyboardInteractiveRequest(name: name, instruction: instruction, prompts: [])
+            for _ in 0..<promptCount {
+                guard let prompt = self.readSSHStringAsString(), let echo = self.readSSHBoolean() else {
+                    return nil
+                }
+                request.prompts.append(.init(prompt: prompt, echo: echo))
+            }
+
+            return SSHMessage.UserAuthInfoRequestMessage(request: request)
+        }
+    }
+
+    mutating func readUserAuthInfoResponseMessage() -> SSHMessage.UserAuthInfoResponseMessage? {
+        self.rewindReaderOnNil { `self` in
+            guard
+                let answerCount = self.readInteger(as: UInt32.self),
+                // Each answer takes at least a string length.
+                answerCount <= self.readableBytes / 4
+            else {
+                return nil
+            }
+
+            var response = NIOSSHKeyboardInteractiveResponse(answers: [])
+            for _ in 0..<answerCount {
+                guard let answer = self.readSSHStringAsString() else {
+                    return nil
+                }
+                response.answers.append(answer)
+            }
+
+            return SSHMessage.UserAuthInfoResponseMessage(response: response)
         }
     }
 
@@ -1226,6 +1312,12 @@ extension ByteBuffer {
         case .userAuthPKOK(let message):
             writtenBytes += self.writeInteger(SSHMessage.UserAuthPKOKMessage.id)
             writtenBytes += self.writeUserAuthPKOKMessage(message)
+        case .userAuthInfoRequest(let message):
+            writtenBytes += self.writeInteger(SSHMessage.UserAuthInfoRequestMessage.id)
+            writtenBytes += self.writeUserAuthInfoRequestMessage(message)
+        case .userAuthInfoResponse(let message):
+            writtenBytes += self.writeInteger(SSHMessage.UserAuthInfoResponseMessage.id)
+            writtenBytes += self.writeUserAuthInfoResponseMessage(message)
         case .globalRequest(let message):
             writtenBytes += self.writeInteger(SSHMessage.GlobalRequestMessage.id)
             writtenBytes += self.writeGlobalRequestMessage(message)
@@ -1370,6 +1462,10 @@ extension ByteBuffer {
             writtenBytes += self.writeSSHString("password".utf8)
             writtenBytes += self.writeSSHBoolean(false)
             writtenBytes += self.writeSSHString(password.utf8)
+        case .keyboardInteractive:
+            writtenBytes += self.writeSSHString("keyboard-interactive".utf8)
+            writtenBytes += self.writeSSHString("".utf8)  // language tag
+            writtenBytes += self.writeSSHString("".utf8)  // submethods
         case .publicKey(.known(key: let key, signature: let signature)):
             writtenBytes += self.writeSSHString("publickey".utf8)
             writtenBytes += self.writeSSHBoolean(signature != nil)
@@ -1410,6 +1506,28 @@ extension ByteBuffer {
         writtenBytes += self.writeSSHString(message.key.keyPrefix)
         writtenBytes += self.writeCompositeSSHString { buffer in
             buffer.writeSSHHostKey(message.key)
+        }
+        return writtenBytes
+    }
+
+    mutating func writeUserAuthInfoRequestMessage(_ message: SSHMessage.UserAuthInfoRequestMessage) -> Int {
+        var writtenBytes = 0
+        writtenBytes += self.writeSSHString(message.request.name.utf8)
+        writtenBytes += self.writeSSHString(message.request.instruction.utf8)
+        writtenBytes += self.writeSSHString("".utf8)  // language tag
+        writtenBytes += self.writeInteger(UInt32(message.request.prompts.count))
+        for prompt in message.request.prompts {
+            writtenBytes += self.writeSSHString(prompt.prompt.utf8)
+            writtenBytes += self.writeSSHBoolean(prompt.echo)
+        }
+        return writtenBytes
+    }
+
+    mutating func writeUserAuthInfoResponseMessage(_ message: SSHMessage.UserAuthInfoResponseMessage) -> Int {
+        var writtenBytes = 0
+        writtenBytes += self.writeInteger(UInt32(message.response.answers.count))
+        for answer in message.response.answers {
+            writtenBytes += self.writeSSHString(answer.utf8)
         }
         return writtenBytes
     }

@@ -170,6 +170,16 @@ extension NIOSSHError {
     internal static func invalidCertificate(diagnostics: String) -> NIOSSHError {
         NIOSSHError(type: .invalidCertificate, diagnostics: diagnostics)
     }
+
+    @inline(never)
+    internal static func invalidKeyboardInteractiveResponse(reason: String) -> NIOSSHError {
+        NIOSSHError(type: .invalidKeyboardInteractiveResponse, diagnostics: reason)
+    }
+
+    internal static let keyboardInteractiveRequestWithdrawn = NIOSSHError(
+        type: .keyboardInteractiveRequestWithdrawn,
+        diagnostics: nil
+    )
 }
 
 // MARK: - NIOSSHError CustomStringConvertible conformance.
@@ -216,6 +226,8 @@ extension NIOSSHError {
             case invalidHostKeyForKeyExchange
             case invalidOpenSSHPublicKey
             case invalidCertificate
+            case invalidKeyboardInteractiveResponse
+            case keyboardInteractiveRequestWithdrawn
         }
 
         private var base: Base
@@ -313,6 +325,12 @@ extension NIOSSHError {
 
         /// A certificate failed validation.
         public static let invalidCertificate: ErrorType = .init(.invalidCertificate)
+
+        /// The delegate did not provide one answer for each prompt of a keyboard-interactive request.
+        public static let invalidKeyboardInteractiveResponse: ErrorType = .init(.invalidKeyboardInteractiveResponse)
+
+        /// A promise given to a delegate for keyboard-interactive authentication is no longer needed.
+        public static let keyboardInteractiveRequestWithdrawn: ErrorType = .init(.keyboardInteractiveRequestWithdrawn)
     }
 }
 

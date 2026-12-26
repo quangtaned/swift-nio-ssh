@@ -74,17 +74,36 @@ extension AcceptsUserAuthMessages {
         let result = try self.userAuthStateMachine.receiveUserAuthRequest(message)
 
         if let future = result {
-            let banner: SSHServerConfiguration.UserAuthBanner?
-            if case .server(let config) = role {
-                banner = config.banner
-            } else {
-                banner = nil
-            }
-
-            return .possibleFutureMessage(future.map { Self.transform($0, banner: banner) })
+            return self.respond(with: future)
         } else {
             return .noMessage
         }
+    }
+
+    mutating func receiveUserAuthInfoRequest(
+        _ message: SSHMessage.UserAuthInfoRequestMessage
+    ) throws -> SSHConnectionStateMachine.StateMachineInboundProcessResult {
+        let future = try self.userAuthStateMachine.receiveUserAuthInfoRequest(message)
+        return .possibleFutureMessage(future.map { $0.map { SSHMultiMessage(.userAuthInfoResponse($0)) } })
+    }
+
+    mutating func receiveUserAuthInfoResponse(
+        _ message: SSHMessage.UserAuthInfoResponseMessage
+    ) throws -> SSHConnectionStateMachine.StateMachineInboundProcessResult {
+        self.respond(with: try self.userAuthStateMachine.receiveUserAuthInfoResponse(message))
+    }
+
+    private func respond(
+        with future: EventLoopFuture<NIOSSHUserAuthenticationResponseMessage>
+    ) -> SSHConnectionStateMachine.StateMachineInboundProcessResult {
+        let banner: SSHServerConfiguration.UserAuthBanner?
+        if case .server(let config) = self.role {
+            banner = config.banner
+        } else {
+            banner = nil
+        }
+
+        return .possibleFutureMessage(future.map { Self.transform($0, banner: banner) })
     }
 
     /// We've received a user auth success message.
@@ -121,7 +140,7 @@ extension AcceptsUserAuthMessages {
     private static func transform(
         _ result: NIOSSHUserAuthenticationResponseMessage,
         banner: SSHServerConfiguration.UserAuthBanner? = nil
-    ) -> SSHMultiMessage {
+    ) -> SSHMultiMessage? {
         switch result {
         case .success:
             if let banner = banner {
@@ -138,6 +157,10 @@ extension AcceptsUserAuthMessages {
             return SSHMultiMessage(.userAuthFailure(message))
         case .publicKeyOK(let message):
             return SSHMultiMessage(.userAuthPKOK(message))
+        case .infoRequest(let message):
+            return SSHMultiMessage(.userAuthInfoRequest(message))
+        case .abandoned:
+            return nil
         case .disconnect(let disconnect):
             return SSHMultiMessage(.disconnect(disconnect))
         }

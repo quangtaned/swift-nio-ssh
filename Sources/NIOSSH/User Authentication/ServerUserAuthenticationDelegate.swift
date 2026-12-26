@@ -38,4 +38,34 @@ public protocol NIOSSHServerUserAuthenticationDelegate {
         request: NIOSSHUserAuthenticationRequest,
         responsePromise: EventLoopPromise<NIOSSHUserAuthenticationOutcome>
     )
+
+    /// A keyboard-interactive authentication attempt (RFC 4256) needs its next step.
+    ///
+    /// Called once when the client starts an attempt, and then for each answer of the client. Answers whose number
+    /// differs from the number of prompts are refused without asking the delegate.
+    ///
+    /// If the client abandons the attempt, `stepPromise` is failed with
+    /// ``NIOSSHError/ErrorType/keyboardInteractiveRequestWithdrawn`` and completing it has no effect.
+    ///
+    /// The default implementation refuses the attempt.
+    ///
+    /// - parameters:
+    ///     - username: The username for which the client would like to authenticate.
+    ///     - response: The answers to the last request, or `nil` if a new attempt starts.
+    ///     - stepPromise: An `EventLoopPromise` that must be completed with what to do next.
+    func nextKeyboardInteractiveStep(
+        username: String,
+        response: NIOSSHKeyboardInteractiveResponse?,
+        stepPromise: EventLoopPromise<NIOSSHKeyboardInteractiveStep>
+    )
+}
+
+extension NIOSSHServerUserAuthenticationDelegate {
+    public func nextKeyboardInteractiveStep(
+        username: String,
+        response: NIOSSHKeyboardInteractiveResponse?,
+        stepPromise: EventLoopPromise<NIOSSHKeyboardInteractiveStep>
+    ) {
+        stepPromise.succeed(.finish(.failure))
+    }
 }
