@@ -622,8 +622,9 @@ extension UserAuthenticationStateMachine {
         delegate.nextAuthenticationType(availableMethods: methods, nextChallengePromise: promise)
 
         // The explicit capture list is here to force a copy of the buffer, rather than capturing self.
-        return promise.futureResult.flatMapThrowing { [sessionID = self.sessionID] request in
-            try request.map { try SSHMessage.UserAuthRequestMessage(request: $0, sessionID: sessionID) }
+        return promise.futureResult.flatMap { [sessionID = self.sessionID, loop = self.loop] request in
+            guard let request else { return loop.makeSucceededFuture(nil) }
+            return SSHMessage.UserAuthRequestMessage.make(for: request, sessionID: sessionID, on: loop).map { $0 }
         }
     }
 }
@@ -685,8 +686,8 @@ extension UserAuthenticationStateMachine {
             // For now we do a shortcut: we just say that all keys are acceptable, rather than ask the delegate.
             return self.loop.makeSucceededFuture(.publicKeyOK(.init(key: key)))
 
-        case .publicKey(.unknown):
-            // We don't known the algorithm, the auth attempt has failed.
+        case .publicKey(.unknown), .publicKey(.opaque):
+            // We don't known the algorithm, the auth attempt has failed. Only a client makes an opaque one.
             return self.loop.makeSucceededFuture(
                 .failure(.init(authentications: delegate.supportedAuthenticationMethods.strings, partialSuccess: false))
             )

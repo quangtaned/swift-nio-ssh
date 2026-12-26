@@ -219,7 +219,7 @@ final class KeyboardInteractiveMessagesTests: XCTestCase {
 
 /// Records the payloads it encrypts, and encrypts further ones for tests that play a hostile peer.
 @available(iOS 13.2, macOS 10.15, watchOS 6.1, tvOS 13.2, *)
-private class RecordingTransportProtection: TestTransportProtection {
+class RecordingTransportProtection: TestTransportProtection {
     private(set) var sent: [ByteBuffer] = []
 
     override func encryptPacket(_ destination: inout ByteBuffer, sequenceNumber: UInt32) throws {
@@ -243,7 +243,7 @@ private class RecordingTransportProtection: TestTransportProtection {
 }
 
 @available(iOS 13.2, macOS 10.15, watchOS 6.1, tvOS 13.2, *)
-private final class ClientTransportProtection: RecordingTransportProtection {
+final class ClientTransportProtection: RecordingTransportProtection {
     nonisolated(unsafe) static var last: ClientTransportProtection?
 
     required init(initialKeys: NIOSSHSessionKeys) {
@@ -253,7 +253,7 @@ private final class ClientTransportProtection: RecordingTransportProtection {
 }
 
 @available(iOS 13.2, macOS 10.15, watchOS 6.1, tvOS 13.2, *)
-private final class ServerTransportProtection: RecordingTransportProtection {
+final class ServerTransportProtection: RecordingTransportProtection {
     nonisolated(unsafe) static var last: ServerTransportProtection?
 
     required init(initialKeys: NIOSSHSessionKeys) {

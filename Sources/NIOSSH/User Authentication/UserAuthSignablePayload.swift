@@ -33,9 +33,28 @@ internal struct UserAuthSignablePayload {
     private(set) var bytes: ByteBuffer
 
     init(sessionIdentifier: ByteBuffer, userName: String, serviceName: String, publicKey: NIOSSHPublicKey) {
+        var key = ByteBuffer()
+        key.writeSSHHostKey(publicKey)
+        self.init(
+            sessionIdentifier: sessionIdentifier,
+            userName: userName,
+            serviceName: serviceName,
+            algorithm: publicKey.keyPrefix,
+            publicKey: key
+        )
+    }
+
+    init<Algorithm: Collection>(
+        sessionIdentifier: ByteBuffer,
+        userName: String,
+        serviceName: String,
+        algorithm: Algorithm,
+        publicKey: ByteBuffer
+    ) where Algorithm.Element == UInt8 {
         // We use the session identifier as the base buffer and just append to it. We ask for 1kB because it's likely
         // enough for this data.
         var sessionIdentifier = sessionIdentifier
+        var publicKey = publicKey
         var newBuffer = sessionIdentifier
         newBuffer.clear(minimumCapacity: 1024)
 
@@ -45,10 +64,8 @@ internal struct UserAuthSignablePayload {
         newBuffer.writeSSHString(serviceName.utf8)
         newBuffer.writeSSHString("publickey".utf8)
         newBuffer.writeSSHBoolean(true)
-        newBuffer.writeSSHString(publicKey.keyPrefix)
-        newBuffer.writeCompositeSSHString { buffer in
-            buffer.writeSSHHostKey(publicKey)
-        }
+        newBuffer.writeSSHString(algorithm)
+        newBuffer.writeSSHString(&publicKey)
 
         self.bytes = newBuffer
     }

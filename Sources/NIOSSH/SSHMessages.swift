@@ -153,6 +153,8 @@ extension SSHMessage {
 
         enum PublicKeyAuthType: Equatable {
             case known(key: NIOSSHPublicKey, signature: NIOSSHSignature?)
+            /// A request to send with a key and a signature that we don't look into. Never read from the network.
+            case opaque(algorithm: String, key: ByteBuffer, signature: ByteBuffer)
             case unknown
         }
 
@@ -1495,6 +1497,13 @@ extension ByteBuffer {
                     buffer.writeSSHSignature(signature)
                 }
             }
+
+        case .publicKey(.opaque(let algorithm, var key, var signature)):
+            writtenBytes += self.writeSSHString("publickey".utf8)
+            writtenBytes += self.writeSSHBoolean(true)
+            writtenBytes += self.writeSSHString(algorithm.utf8)
+            writtenBytes += self.writeSSHString(&key)
+            writtenBytes += self.writeSSHString(&signature)
 
         case .publicKey(.unknown):
             preconditionFailure("We cannot write user auth request messages on unknown keys")

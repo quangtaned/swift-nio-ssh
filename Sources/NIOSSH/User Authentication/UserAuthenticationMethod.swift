@@ -188,6 +188,9 @@ extension NIOSSHUserAuthenticationOffer {
         /// The client would like to perform private key authentication.
         case privateKey(PrivateKey)
 
+        /// The client would like to perform public key authentication with a key that ``NIOSSH`` doesn't sign with itself.
+        case publicKeySigner(PublicKeySigner)
+
         /// The client would like to perform password authentication.
         case password(Password)
 
@@ -231,6 +234,43 @@ extension NIOSSHUserAuthenticationOffer.Offer {
         }
     }
 
+    /// Information provided by the client when attempting to perform public key authentication with a key that ``NIOSSH``
+    /// doesn't sign with itself: one that is kept elsewhere, such as in an agent or a hardware token, or one of a type that
+    /// ``NIOSSHPrivateKey`` doesn't support, such as RSA.
+    ///
+    /// ``NIOSSH`` sends the algorithm name, the public key and the signature as they are, without checking that they belong
+    /// together. If they don't, the server refuses the offer.
+    public struct PublicKeySigner: Sendable {
+        /// The name of the public key algorithm, for example `rsa-sha2-512` (RFC 8332).
+        ///
+        /// This can differ from the name at the start of ``publicKey``, which is `ssh-rsa` for every RSA key.
+        public var algorithm: String
+
+        /// The public key or certificate in its wire encoding (RFC 4253 § 6.6), without a length in front of it.
+        public var publicKey: ByteBuffer
+
+        /// Signs the data it is given, which is that of RFC 4252 § 7, and completes the promise with the signature.
+        ///
+        /// The signature is expected in its wire encoding (RFC 4253 § 6.6), without a length in front of it: for most
+        /// algorithms the name of the signature format and the signature itself, each as an SSH string.
+        ///
+        /// This is called on the event loop of the connection, under the conditions of
+        /// ``NIOSSHClientUserAuthenticationDelegate``, and must not block it. The promise may be completed from any thread
+        /// and at any later time. It has to be completed even if the connection has ended, and then has no effect. Failing
+        /// it sends nothing to the server and fires the error through the channel pipeline.
+        public var sign: @Sendable (_ data: ByteBuffer, _ signaturePromise: EventLoopPromise<ByteBuffer>) -> Void
+
+        public init(
+            algorithm: String,
+            publicKey: ByteBuffer,
+            sign: @escaping @Sendable (_ data: ByteBuffer, _ signaturePromise: EventLoopPromise<ByteBuffer>) -> Void
+        ) {
+            self.algorithm = algorithm
+            self.publicKey = publicKey
+            self.sign = sign
+        }
+    }
+
     /// Information provided by the client when attempting to perform password-based authentication.
     public struct Password: Sendable {
         /// The client's password.
@@ -252,6 +292,34 @@ extension NIOSSHUserAuthenticationOffer.Offer {
 }
 
 extension SSHMessage.UserAuthRequestMessage {
+    /// The request for an offer, on `loop`. It is there at once unless something else has to sign it.
+    static func make(
+        for request: NIOSSHUserAuthenticationOffer,
+        sessionID: ByteBuffer,
+        on loop: EventLoop
+    ) -> EventLoopFuture<Self> {
+        guard case .publicKeySigner(let signer) = request.offer else {
+            return loop.makeCompletedFuture { try Self(request: request, sessionID: sessionID) }
+        }
+
+        let service = "ssh-connection"
+        let dataToSign = UserAuthSignablePayload(
+            sessionIdentifier: sessionID,
+            userName: request.username,
+            serviceName: service,
+            algorithm: signer.algorithm.utf8,
+            publicKey: signer.publicKey
+        )
+        let promise = loop.makePromise(of: ByteBuffer.self)
+        signer.sign(dataToSign.bytes, promise)
+        return promise.futureResult.map { signature in
+            let method = Method.publicKey(
+                .opaque(algorithm: signer.algorithm, key: signer.publicKey, signature: signature)
+            )
+            return Self(username: request.username, service: service, method: method)
+        }
+    }
+
     init(request: NIOSSHUserAuthenticationOffer, sessionID: ByteBuffer) throws {
         // We only ever ask for the ssh-connection service.
         self.username = request.username
@@ -267,6 +335,8 @@ extension SSHMessage.UserAuthRequestMessage {
             )
             let signature = try privateKeyRequest.privateKey.sign(dataToSign)
             self.method = .publicKey(.known(key: privateKeyRequest.publicKey, signature: signature))
+        case .publicKeySigner:
+            preconditionFailure("Signed by make(for:sessionID:on:)")
         case .password(let passwordRequest):
             self.method = .password(passwordRequest.password)
         case .hostBased:
