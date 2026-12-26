@@ -1272,6 +1272,20 @@ extension SSHConnectionStateMachine {
         }
     }
 
+    /// Whether connection protocol messages have to wait for the end of a key re-exchange.
+    ///
+    /// RFC 4253 § 7.1 forbids sending them between our SSH_MSG_KEXINIT and our SSH_MSG_NEWKEYS. We answer the peer's
+    /// SSH_MSG_KEXINIT at once, so receiving one counts as well. Whether the peer has sent its SSH_MSG_NEWKEYS doesn't.
+    var mustHoldChannelMessages: Bool {
+        switch self.state {
+        case .receivedKexInitWhenActive, .sentKexInitWhenActive, .rekeying, .rekeyingReceivedNewKeysState:
+            return true
+        case .idle, .sentVersion, .keyExchange, .receivedNewKeys, .sentNewKeys, .userAuthentication, .active,
+            .rekeyingSentNewKeysState, .receivedDisconnect, .sentDisconnect:
+            return false
+        }
+    }
+
     /// Testing only: the number of inbound bytes buffered in the packet parser, awaiting parsing.
     var __testOnly_inboundBufferedByteCount: Int {
         switch self.state {

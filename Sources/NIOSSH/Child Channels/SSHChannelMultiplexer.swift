@@ -177,6 +177,14 @@ extension SSHChannelMultiplexer {
         }
     }
 
+    /// Tells the child channels whether the connection can take more writes. A child channel that is told it can't
+    /// becomes unwritable, exactly as if the parent channel were.
+    func parentWritabilityChanged(_ newWritability: Bool) {
+        for channel in self.channels.values {
+            channel.parentChannelWritabilityChanged(newValue: newWritability)
+        }
+    }
+
     func parentChannelInactive() {
         self.canCreateNewChannels = false
         for channel in self.channels.values {

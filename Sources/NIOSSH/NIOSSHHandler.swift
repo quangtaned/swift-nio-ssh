@@ -68,6 +68,16 @@ public final class NIOSSHHandler {
 
     private var pendingGlobalRequestResponses: CircularBuffer<PendingGlobalRequestResponse?>
 
+    // Connection protocol messages written during a key re-exchange, in the order they were written. We send them right
+    // after our SSH_MSG_NEWKEYS.
+    private var heldMessages: CircularBuffer<(message: SSHMessage, promise: EventLoopPromise<Void>?)>
+
+    // The number of bytes of channel data in `heldMessages`.
+    private var heldChannelData: Int = 0
+
+    // Whether we told the child channels to stop writing because of `heldChannelData`.
+    private var childChannelsPaused: Bool = false
+
     /// Construct a new ``NIOSSHHandler``.
     ///
     /// - parameters:
@@ -85,6 +95,7 @@ public final class NIOSSHHandler {
         self.pendingChannelInitializations = CircularBuffer(initialCapacity: 4)
         self.pendingGlobalRequests = CircularBuffer(initialCapacity: 4)
         self.pendingGlobalRequestResponses = CircularBuffer(initialCapacity: 4)
+        self.heldMessages = CircularBuffer(initialCapacity: 4)
         self.multiplexer = SSHChannelMultiplexer(
             delegate: self,
             allocator: allocator,
@@ -143,6 +154,7 @@ extension NIOSSHHandler: ChannelDuplexHandler {
         self.multiplexer?.parentHandlerRemoved()
         self.multiplexer = nil
 
+        self.failHeldMessages(ChannelError.ioOnClosedChannel)
         self.dropAllPendingGlobalRequests(ChannelError.eof)
         self.dropUnsatisfiedGlobalRequests(ChannelError.eof)
         while let next = self.pendingChannelInitializations.popFirst() {
@@ -169,6 +181,8 @@ extension NIOSSHHandler: ChannelDuplexHandler {
     }
 
     public func channelInactive(context: ChannelHandlerContext) {
+        // These were written before anything the child channels still have queued, so they fail first.
+        self.failHeldMessages(ChannelError.ioOnClosedChannel)
         self.multiplexer?.parentChannelInactive()
         context.fireChannelInactive()
     }
@@ -240,6 +254,7 @@ extension NIOSSHHandler: ChannelDuplexHandler {
         switch result {
         case .emitMessage(let message):
             try self.writeMessage(message, context: context)
+            self.sendHeldMessagesIfPossible(context: context)
         case .noMessage:
             break
         case .possibleFutureMessage(let future):
@@ -249,8 +264,11 @@ extension NIOSSHHandler: ChannelDuplexHandler {
                 case .success(.some(let message)):
                     do {
                         try self.writeMessage(message, context: context)
+                        self.sendHeldMessagesIfPossible(context: context)
                         self.pendingWrite = false
                         context.flush()
+                        // Nothing may be left to read, so don't leave these to the next channelReadComplete.
+                        self.sendGlobalRequestsIfPossible()
                     } catch {
                         context.fireErrorCaught(error)
                     }
@@ -268,7 +286,8 @@ extension NIOSSHHandler: ChannelDuplexHandler {
         case .globalRequestResponse(let response):
             try self.handleGlobalRequestResponse(response)
         case .disconnect:
-            // Welp, we immediately have to close.
+            // Welp, we immediately have to close. Messages held for a key exchange can't be sent any more.
+            self.failHeldMessages(ChannelError.ioOnClosedChannel)
             context.close(promise: nil)
         case .event(let event):
             context.fireUserInboundEventTriggered(event)
@@ -390,7 +409,7 @@ extension NIOSSHHandler {
             if message.wantReply {
                 // There's no way to tell what message this is and how to respond from here.
                 // The only reasonable solution is to reply `SSH_MSG_REQUEST_FAILURE`
-                try self.writeMessage(.init(.requestFailure), context: context)
+                try self.writeOrHoldMessage(.requestFailure, context: context)
             }
             return
         case .tcpipForward(let host, let port):
@@ -439,18 +458,16 @@ extension NIOSSHHandler {
             do {
                 switch result {
                 case .success(let tcpForwardingResponse):
-                    try self.writeMessage(
-                        .init(
-                            .requestSuccess(
-                                .init(.tcpForwarding(tcpForwardingResponse), allocator: context.channel.allocator)
-                            )
+                    try self.writeOrHoldMessage(
+                        .requestSuccess(
+                            .init(.tcpForwarding(tcpForwardingResponse), allocator: context.channel.allocator)
                         ),
                         context: context
                     )
                     context.flush()
                 case .failure:
                     // We don't care why, we just say no.
-                    try self.writeMessage(.init(.requestFailure), context: context)
+                    try self.writeOrHoldMessage(.requestFailure, context: context)
                     context.flush()
                 }
             } catch {
@@ -518,6 +535,81 @@ extension NIOSSHHandler {
     }
 }
 
+// MARK: Hold messages during a key re-exchange
+
+extension NIOSSHHandler {
+    /// Writes a connection protocol message, or holds it if a key re-exchange doesn't allow it to be sent yet.
+    ///
+    /// If this throws, the promise has not been completed.
+    private func writeOrHoldMessage(
+        _ message: SSHMessage,
+        context: ChannelHandlerContext,
+        promise: EventLoopPromise<Void>? = nil
+    ) throws {
+        // While held messages are being sent, a promise callback may write again. That write has to stay behind them.
+        guard self.stateMachine.mustHoldChannelMessages || !self.heldMessages.isEmpty else {
+            try self.writeMessage(SSHMultiMessage(message), context: context, promise: promise)
+            return
+        }
+
+        guard context.channel.isActive else {
+            // The key exchange won't end any more.
+            throw ChannelError.ioOnClosedChannel
+        }
+
+        self.heldMessages.append((message: message, promise: promise))
+        self.heldChannelData += message.channelDataLength
+
+        if !self.childChannelsPaused, self.heldChannelData > Constants.maximumHeldChannelData {
+            self.childChannelsPaused = true
+            self.multiplexer?.parentWritabilityChanged(false)
+        }
+    }
+
+    /// Sends the held messages if our SSH_MSG_NEWKEYS has been sent. The caller has to flush.
+    ///
+    /// A message that can't be sent only fails its own promise, as it would have without the key exchange.
+    private func sendHeldMessagesIfPossible(context: ChannelHandlerContext) {
+        while !self.stateMachine.mustHoldChannelMessages, let next = self.heldMessages.popFirst() {
+            self.heldChannelData -= next.message.channelDataLength
+            do {
+                try self.writeMessage(SSHMultiMessage(next.message), context: context, promise: next.promise)
+            } catch {
+                next.promise?.fail(error)
+            }
+        }
+
+        if self.childChannelsPaused, self.heldMessages.isEmpty {
+            self.childChannelsPaused = false
+            self.multiplexer?.parentWritabilityChanged(true)
+        }
+    }
+
+    private func failHeldMessages(_ error: Error) {
+        // Take the messages out before failing them: a promise callback may write again.
+        let messages = self.heldMessages
+        self.heldMessages = CircularBuffer()
+        self.heldChannelData = 0
+        for next in messages {
+            next.promise?.fail(error)
+        }
+    }
+}
+
+extension SSHMessage {
+    /// The number of bytes of channel data in this message.
+    fileprivate var channelDataLength: Int {
+        switch self {
+        case .channelData(let message):
+            return message.data.readableBytes
+        case .channelExtendedData(let message):
+            return message.data.readableBytes
+        default:
+            return 0
+        }
+    }
+}
+
 // MARK: Initiate rekeying
 
 extension NIOSSHHandler {
@@ -566,7 +658,7 @@ extension NIOSSHHandler: SSHMultiplexerDelegate {
         }
 
         do {
-            try self.writeMessage(SSHMultiMessage(message), context: context, promise: promise)
+            try self.writeOrHoldMessage(message, context: context, promise: promise)
         } catch {
             promise?.fail(error)
         }

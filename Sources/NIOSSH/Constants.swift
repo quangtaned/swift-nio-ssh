@@ -51,6 +51,11 @@ public enum Constants: Sendable {
     /// two stay coupled. Matches the multiplier used by OpenSSH.
     static let channelWindowSizePacketMultiple = 64
 
+    /// How many bytes of channel data a connection holds during a key re-exchange before its child channels become
+    /// unwritable. The windows limit what is held as well, but the peer may choose up to 4 GiB for each channel.
+    /// This is one receive window of the default size, more than one channel can fill with most peers.
+    static let maximumHeldChannelData: Int = defaultMaximumChannelPacketSize * channelWindowSizePacketMultiple
+
     public static let bundledTransportProtectionSchemes: [(NIOSSHTransportProtection & _NIOSSHSendableMetatype).Type] =
         [
             AES256GCMOpenSSHTransportProtection.self, AES128GCMOpenSSHTransportProtection.self,
