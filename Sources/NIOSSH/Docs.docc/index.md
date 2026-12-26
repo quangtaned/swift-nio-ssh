@@ -127,6 +127,8 @@ The client protocol is straightforward: SwiftNIO SSH will invoke the method ``NI
 
 The server protocol is more complex. The delegate must provide a ``NIOSSHServerUserAuthenticationDelegate/supportedAuthenticationMethods`` property that communicates which authentication methods are supported by the delegate. Then, each time the client sends a user auth request, the ``NIOSSHServerUserAuthenticationDelegate/requestReceived(request:responsePromise:)`` method will be invoked. This may be invoked multiple times in parallel, as clients are allowed to issue auth requests in parallel. The `responsePromise` should be succeeded with the result of the authentication. There are three results: ``NIOSSHUserAuthenticationOutcome/success`` and ``NIOSSHUserAuthenticationOutcome/failure`` are straightforward, but in principle the server can require multiple challenges using ``NIOSSHUserAuthenticationOutcome/partialSuccess(remainingMethods:)``.
 
+Keyboard-interactive authentication (RFC 4256), which servers use for one-time codes among other things, needs an additional method on either side: clients answer the questions of the server in ``NIOSSHClientUserAuthenticationDelegate/keyboardInteractiveRequestReceived(_:responsePromise:)``, and servers decide what to do next in ``NIOSSHServerUserAuthenticationDelegate/nextKeyboardInteractiveStep(username:response:stepPromise:)``.
+
 #### Direct Port Forwarding
 
 Direct port forwarding is port forwarding from client to server. In this mode traditionally the client will listen on a local port, and will forward inbound connections to the server. It will ask that the server forward these connections as outbound connections to a specific host and port.
@@ -172,6 +174,9 @@ Forwarded channels are then sent from server to client using the ``SSHChannelTyp
 - ``NIOSSHUserAuthenticationRequest``
 - ``NIOSSHUserAuthenticationOffer``
 - ``NIOSSHUserAuthenticationOutcome``
+- ``NIOSSHKeyboardInteractiveRequest``
+- ``NIOSSHKeyboardInteractiveResponse``
+- ``NIOSSHKeyboardInteractiveStep``
 
 ### Host Key Verification
 

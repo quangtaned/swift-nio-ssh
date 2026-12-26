@@ -32,7 +32,7 @@ SwiftNIO SSH supports SSHv2 with the following feature set:
 - All session channel features, including shell and exec channel requests
 - Direct and reverse TCP port forwarding
 - Modern cryptographic primitives only: Ed25519 and ECDSA over the major NIST curves (P256, P384, P521) for asymmetric cryptography, AES-GCM for symmetric cryptography, x25519 for key exchange
-- Password and public key user authentication
+- Password, public key and keyboard-interactive user authentication
 - Supports all platforms supported by SwiftNIO and Swift Crypto
 
 ## How do I use SwiftNIO SSH?
@@ -128,6 +128,8 @@ User authentication is a vital part of SSH. To manage it, SwiftNIO SSH uses a pa
 The client protocol is straightforward: SwiftNIO SSH will invoke the method `nextAuthenticationType(availableMethods:nextChallengePromise:)` on the delegate. The `availableMethods` will be an instance of `NIOSSHAvailableUserAuthenticationMethods` communicating which authentication methods the server has suggested will be acceptable. The delegate can then complete `nextChallengePromise` with either a new authentication request, or with `nil` to indicate that the client has run out of things to try.
 
 The server protocol is more complex. The delegate must provide a `supportedAuthenticationMethods` property that communicates which authentication methods are supported by the delegate. Then, each time the client sends a user auth request, the `requestReceived(request:responsePromise:)` method will be invoked. This may be invoked multiple times in parallel, as clients are allowed to issue auth requests in parallel. The `responsePromise` should be succeeded with the result of the authentication. There are three results: `.success` and `.failure` are straightforward, but in principle the server can require multiple challenges using `.partialSuccess(remainingMethods:)`.
+
+Keyboard-interactive authentication (RFC 4256), which servers use for one-time codes among other things, needs an additional method on either side: clients answer the questions of the server in `keyboardInteractiveRequestReceived(_:responsePromise:)`, and servers decide what to do next in `nextKeyboardInteractiveStep(username:response:stepPromise:)`.
 
 ### Direct Port Forwarding
 
