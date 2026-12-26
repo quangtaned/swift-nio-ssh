@@ -47,11 +47,11 @@ final class KeyboardInteractiveMessagesTests: XCTestCase {
         XCTAssertEqual(self.written(message), expected, file: file, line: line)
         for length in 0..<expected.readableBytes {
             var part = try XCTUnwrap(expected.getSlice(at: 0, length: length))
-            XCTAssertNil(try part.readSSHMessage(keyboardInteractive: true), file: file, line: line)
+            XCTAssertNil(try part.readSSHMessage(method: .keyboardInteractive), file: file, line: line)
             XCTAssertEqual(part.readableBytes, length, file: file, line: line)
         }
         var whole = expected
-        XCTAssertEqual(try whole.readSSHMessage(keyboardInteractive: true), message, file: file, line: line)
+        XCTAssertEqual(try whole.readSSHMessage(method: .keyboardInteractive), message, file: file, line: line)
         XCTAssertEqual(whole.readableBytes, 0, file: file, line: line)
     }
 
@@ -127,13 +127,13 @@ final class KeyboardInteractiveMessagesTests: XCTestCase {
                 $0.writeInteger(count)
                 $0.writeRepeatingByte(0, count: 10)
             }
-            XCTAssertNil(try request.readSSHMessage(keyboardInteractive: true), "\(count) prompts")
+            XCTAssertNil(try request.readSSHMessage(method: .keyboardInteractive), "\(count) prompts")
 
             var response = self.payload(61) {
                 $0.writeInteger(count)
                 $0.writeRepeatingByte(0, count: 8)
             }
-            XCTAssertNil(try response.readSSHMessage(keyboardInteractive: true), "\(count) answers")
+            XCTAssertNil(try response.readSSHMessage(method: .keyboardInteractive), "\(count) answers")
         }
     }
 
@@ -145,7 +145,7 @@ final class KeyboardInteractiveMessagesTests: XCTestCase {
                 $0.writeInteger(UInt32.max)
                 $0.writeRepeatingByte(1, count: 32)
             }
-            XCTAssertNil(try buffer.readSSHMessage(keyboardInteractive: true))
+            XCTAssertNil(try buffer.readSSHMessage(method: .keyboardInteractive))
         }
     }
 
@@ -733,6 +733,38 @@ final class KeyboardInteractiveTests: XCTestCase {
         }
     }
 
+    func testPasswordChangeRequest() throws {
+        var request = ByteBuffer(integer: UInt8(60))
+        request.writeSSHString("Your password has expired.".utf8)
+        request.writeSSHString("en".utf8)
+        let truncated = try XCTUnwrap(request.getSlice(at: 0, length: request.readableBytes - 1))
+        let cases: [(payload: ByteBuffer, error: NIOSSHError.ErrorType)] = [
+            (request, .passwordChangeRequired), (truncated, .invalidPacketFormat),
+        ]
+        for (payload, error) in cases {
+            self.tearDown()
+            self.setUp()
+            let client = ClientDelegate([.password(.init(password: secret)), .password(.init(password: secret))])
+            let server = HeldPasswordDelegate()
+            try self.connect(client, server)
+            try self.sendToClient(payload)
+            self.assertErrors(self.clientErrors, [error])
+            XCTAssertEqual(self.clientNumbers, [50])
+            server.promise?.succeed(.failure)
+            self.interact()
+        }
+    }
+
+    func testRequestAfterARefusedPassword() throws {
+        let client = ClientDelegate([.password(.init(password: "p")), .keyboardInteractive])
+        try self.connect(client, ServerDelegate([self.code, .finish(.success)]))
+        XCTAssertEqual(client.requests.count, 1)
+        client.answer("1")
+        self.interact()
+        XCTAssertEqual(self.successes, 1)
+        self.assertErrors(self.clientErrors, [])
+    }
+
     func testRequestAfterSuccess() throws {
         let client = ClientDelegate([.keyboardInteractive])
         try self.connect(client, ServerDelegate([.finish(.success)]))
@@ -831,7 +863,7 @@ final class KeyboardInteractiveTests: XCTestCase {
 
         guard case .abandoned = try first.wait() else { return XCTFail("The first attempt got a response") }
         guard case .disconnect = try second.wait() else { return XCTFail("The second attempt was not refused") }
-        XCTAssertFalse(server.isKeyboardInteractiveInProgress)
+        XCTAssertEqual(server.methodInProgress, .publicKey)
         XCTAssertEqual(delegate.heldSteps.count, 1)
     }
 

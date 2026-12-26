@@ -29,6 +29,9 @@ struct UserAuthenticationStateMachine {
     /// while the client is.
     private var keyboardInteractive: KeyboardInteractiveExchange?
 
+    /// Whether the last request this client sent was one with a password. Always `false` on a server.
+    private var hasOfferedPassword = false
+
     init(role: SSHConnectionRole, loop: EventLoop, sessionID: ByteBuffer) {
         self.state = .idle
         self.delegate = UserAuthDelegate(role: role)
@@ -421,6 +424,11 @@ extension UserAuthenticationStateMachine {
             if case .keyboardInteractive = message.method {
                 self.keyboardInteractive = KeyboardInteractiveExchange(username: message.username)
             }
+            if case .password = message.method {
+                self.hasOfferedPassword = true
+            } else {
+                self.hasOfferedPassword = false
+            }
             self.state = .awaitingResponses(attempts: attempts, pending: 1)
         case (.client, .idle),
             (.client, .awaitingServiceAcceptance):
@@ -528,10 +536,11 @@ extension UserAuthenticationStateMachine {
 // MARK: Keyboard-interactive authentication
 
 extension UserAuthenticationStateMachine {
-    /// Whether the method-specific message numbers are those of keyboard-interactive authentication.
-    var isKeyboardInteractiveInProgress: Bool {
-        guard let exchange = self.keyboardInteractive else { return false }
-        return !exchange.hasEnded
+    /// The method that says what the method-specific message numbers stand for.
+    var methodInProgress: SSHMessage.UserAuthMethodInProgress {
+        if let exchange = self.keyboardInteractive, !exchange.hasEnded { return .keyboardInteractive }
+        if self.hasOfferedPassword, case .awaitingResponses = self.state { return .password }
+        return .publicKey
     }
 
     /// Ends the keyboard-interactive attempt, if there is one. What the delegate still provides for it is dropped.

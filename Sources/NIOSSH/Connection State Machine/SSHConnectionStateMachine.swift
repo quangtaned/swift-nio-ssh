@@ -310,8 +310,8 @@ struct SSHConnectionStateMachine {
             case .userAuthentication(var state):
                 do {
                     // In this state we tolerate receiving user auth messages.
-                    let keyboardInteractive = state.userAuthStateMachine.isKeyboardInteractiveInProgress
-                    guard let message = try state.parser.nextPacket(keyboardInteractive: keyboardInteractive) else {
+                    let method = state.userAuthStateMachine.methodInProgress
+                    guard let message = try state.parser.nextPacket(method: method) else {
                         self = .userAuthentication(state)
                         return nil
                     }

@@ -191,6 +191,17 @@ extension SSHMessage {
         var key: NIOSSHPublicKey
     }
 
+    /// The user authentication method that says what the message numbers 60 to 79 stand for (RFC 4252 § 6).
+    enum UserAuthMethodInProgress {
+        /// Also if no method that uses these numbers is in progress.
+        case publicKey
+        case password
+        case keyboardInteractive
+    }
+
+    // SSH_MSG_USERAUTH_PASSWD_CHANGEREQ (RFC 4252 § 8). Shares its number with SSH_MSG_USERAUTH_PK_OK.
+    static let passwordChangeRequestID: UInt8 = 60
+
     // RFC 4256 § 3.2
     struct UserAuthInfoRequestMessage: Equatable {
         // SSH_MSG_USERAUTH_INFO_REQUEST. Shares its number with SSH_MSG_USERAUTH_PK_OK.
@@ -385,9 +396,8 @@ extension ByteBuffer {
     /// This function will consume as many bytes as the message should require. If it cannot read enough bytes,
     /// it will return nil.
     ///
-    /// The meaning of the message numbers 60 to 79 depends on the user authentication method in progress (RFC 4252 § 6).
-    /// `keyboardInteractive` says whether that is keyboard-interactive.
-    mutating func readSSHMessage(keyboardInteractive: Bool = false) throws -> SSHMessage? {
+    /// The meaning of the message numbers 60 to 79 depends on `method`.
+    mutating func readSSHMessage(method: SSHMessage.UserAuthMethodInProgress = .publicKey) throws -> SSHMessage? {
         try self.rewindOnNilOrError { `self` in
             guard let type = self.readInteger(as: UInt8.self) else {
                 return nil
@@ -458,16 +468,22 @@ extension ByteBuffer {
                     return nil
                 }
                 return .userAuthBanner(message)
-            case SSHMessage.UserAuthInfoRequestMessage.id where keyboardInteractive:
+            case SSHMessage.UserAuthInfoRequestMessage.id where method == .keyboardInteractive:
                 guard let message = self.readUserAuthInfoRequestMessage() else {
                     return nil
                 }
                 return .userAuthInfoRequest(message)
-            case SSHMessage.UserAuthInfoResponseMessage.id where keyboardInteractive:
+            case SSHMessage.UserAuthInfoResponseMessage.id where method == .keyboardInteractive:
                 guard let message = self.readUserAuthInfoResponseMessage() else {
                     return nil
                 }
                 return .userAuthInfoResponse(message)
+            case SSHMessage.passwordChangeRequestID where method == .password:
+                // The prompt and the language tag. Nothing here can send a new password, so the prompt isn't passed on.
+                guard self.readSSHString() != nil, self.readSSHString() != nil else {
+                    return nil
+                }
+                throw NIOSSHError.passwordChangeRequired
             case SSHMessage.UserAuthPKOKMessage.id:
                 guard let message = try self.readUserAuthPKOKMessage() else {
                     return nil

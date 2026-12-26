@@ -180,6 +180,11 @@ extension NIOSSHError {
         type: .keyboardInteractiveRequestWithdrawn,
         diagnostics: nil
     )
+
+    internal static let passwordChangeRequired = NIOSSHError(
+        type: .passwordChangeRequired,
+        diagnostics: "The server requires a new password, which this library can't set"
+    )
 }
 
 // MARK: - NIOSSHError CustomStringConvertible conformance.
@@ -228,6 +233,7 @@ extension NIOSSHError {
             case invalidCertificate
             case invalidKeyboardInteractiveResponse
             case keyboardInteractiveRequestWithdrawn
+            case passwordChangeRequired
         }
 
         private var base: Base
@@ -331,6 +337,10 @@ extension NIOSSHError {
 
         /// A promise given to a delegate for keyboard-interactive authentication is no longer needed.
         public static let keyboardInteractiveRequestWithdrawn: ErrorType = .init(.keyboardInteractiveRequestWithdrawn)
+
+        /// The server accepts the offered password only together with a new one, usually because it has expired
+        /// (RFC 4252 § 8). ``NIOSSH`` can't change a password, so user authentication ends.
+        public static let passwordChangeRequired: ErrorType = .init(.passwordChangeRequired)
     }
 }
 
