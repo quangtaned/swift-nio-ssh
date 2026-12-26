@@ -775,6 +775,8 @@ final class KeyboardInteractiveTests: XCTestCase {
             packets.writeImmutableBuffer(try protection.packet(payload))
         }
         _ = try? self.channel.client.writeInbound(packets)
+        // The server hasn't sent these requests, so it would stop at the first response and leave the others unread.
+        while try self.channel.client.readOutbound(as: IOData.self) != nil {}
         self.interact()
 
         XCTAssertEqual(client.requests.count, limit)
